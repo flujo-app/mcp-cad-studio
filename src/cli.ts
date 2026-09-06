@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { startNetworkServer } from "./http.js";
 import { createCadStudioServer } from "./server.js";
 import { CadStore } from "./store.js";
@@ -13,6 +13,8 @@ interface CliOptions {
   tlsCert?: string;
   tlsKey?: string;
   dataFile: string | null;
+  allowedHosts: string[];
+  allowedOrigins: string[];
 }
 
 const usage = `MCP CAD Studio
@@ -29,9 +31,15 @@ Options:
   --https                  Enable TLS for the HTTP transport
   --tls-cert <path>        PEM certificate for HTTPS
   --tls-key <path>         PEM private key for HTTPS
+  --allowed-host <host:port> Exact trusted HTTP Host (repeatable)
+  --allowed-origin <url>     Exact trusted browser Origin (repeatable)
   --data-file <path>       Persistent model database JSON file
   --no-persist             Keep models in memory only
   --help                   Show this help
+
+HTTP requires CAD_MCP_TOKEN (at least 32 printable non-space characters) in the
+environment. Send it as Authorization: Bearer; it is never printed in a URL.
+CAD_ALLOWED_HOSTS and CAD_ALLOWED_ORIGINS accept comma-separated exact values.
 
 When --https is used without certificate paths, a bundled self-signed localhost
 certificate is generated. Use a trusted certificate or an HTTPS reverse proxy
@@ -40,7 +48,8 @@ for remote production deployments.
 
 function valueAfter(args: string[], index: number, option: string): string {
   const value = args[index + 1];
-  if (!value || value.startsWith("--")) throw new Error(`${option} needs a value`);
+  if (!value || value.startsWith("--"))
+    throw new Error(`${option} needs a value`);
   return value;
 }
 
@@ -50,6 +59,14 @@ export function parseCli(args: string[]): CliOptions {
     host: "127.0.0.1",
     port: 8787,
     https: false,
+    allowedHosts: (process.env.CAD_ALLOWED_HOSTS ?? "")
+      .split(",")
+      .map((v) => v.trim())
+      .filter(Boolean),
+    allowedOrigins: (process.env.CAD_ALLOWED_ORIGINS ?? "")
+      .split(",")
+      .map((v) => v.trim())
+      .filter(Boolean),
     dataFile: join(homedir(), ".mcp-cad-studio", "models.json"),
   };
   for (let index = 0; index < args.length; index += 1) {
@@ -83,7 +100,11 @@ export function parseCli(args: string[]): CliOptions {
       case "--port":
         options.port = Number(valueAfter(args, index, arg));
         index += 1;
-        if (!Number.isInteger(options.port) || options.port < 0 || options.port > 65535) {
+        if (
+          !Number.isInteger(options.port) ||
+          options.port < 0 ||
+          options.port > 65535
+        ) {
           throw new Error("--port must be an integer from 0 to 65535");
         }
         break;
@@ -97,6 +118,14 @@ export function parseCli(args: string[]): CliOptions {
         break;
       case "--tls-key":
         options.tlsKey = resolve(valueAfter(args, index, arg));
+        index += 1;
+        break;
+      case "--allowed-host":
+        options.allowedHosts.push(valueAfter(args, index, arg));
+        index += 1;
+        break;
+      case "--allowed-origin":
+        options.allowedOrigins.push(valueAfter(args, index, arg));
         index += 1;
         break;
       case "--data-file":
@@ -118,9 +147,7 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
   const store = new CadStore(options.dataFile);
 
   if (options.transport === "stdio") {
-    const server = await createCadStudioServer({ store });
-    const transport = new StdioServerTransport();
-    await server.connect(transport);
+    serveStdio(() => createCadStudioServer({ store }));
     return;
   }
 
@@ -131,9 +158,14 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
     https: options.https,
     tlsCert: options.tlsCert,
     tlsKey: options.tlsKey,
+    authToken: process.env.CAD_MCP_TOKEN,
+    allowedHosts: options.allowedHosts,
+    allowedOrigins: options.allowedOrigins,
   });
   process.stderr.write(`[cad-studio] MCP endpoint: ${running.url}\n`);
-  process.stderr.write(`[cad-studio] Health check: ${running.url.replace(/\/mcp$/, "/health")}\n`);
+  process.stderr.write(
+    `[cad-studio] Health check: ${running.url.replace(/\/mcp$/, "/health")}\n`,
+  );
   if (running.selfSigned) {
     process.stderr.write(
       "[cad-studio] Using an ephemeral self-signed certificate; clients must trust it explicitly.\n",
@@ -141,7 +173,9 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
   }
 
   const shutdown = () => {
-    running.server.close(() => process.exit(0));
+    void running.close().then(() => {
+      process.exitCode = 0;
+    });
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
@@ -156,6 +190,8 @@ export async function main(args = process.argv.slice(2)): Promise<void> {
 // silently skips main(), the process exits 0 without writing to stdout, and MCP
 // clients report "MCP error -32000: Connection closed".
 main().catch((error) => {
-  process.stderr.write(`[cad-studio] ${error instanceof Error ? error.message : String(error)}\n`);
+  process.stderr.write(
+    `[cad-studio] ${error instanceof Error ? error.message : String(error)}\n`,
+  );
   process.exitCode = 1;
 });

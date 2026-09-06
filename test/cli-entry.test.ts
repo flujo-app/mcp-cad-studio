@@ -20,7 +20,7 @@ const INITIALIZE = `${JSON.stringify({
   id: 1,
   method: "initialize",
   params: {
-    protocolVersion: "2024-11-05",
+    protocolVersion: "2025-11-25",
     capabilities: {},
     clientInfo: { name: "cli-entry-test", version: "1.0.0" },
   },
@@ -50,14 +50,16 @@ function initialize(entry: string): Promise<{ code: number | null; stdout: strin
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
       stdout += chunk;
       // The server stays alive after responding, so stop as soon as we have a frame.
-      if (stdout.includes("\n")) child.kill();
+      if (stdout.includes("\n")) child.stdin.end();
     });
     child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
       stderr += chunk;
     });
     child.on("error", rejectPromise);
     child.on("close", (code) => resolvePromise({ code, stdout, stderr }));
-    child.stdin.end(INITIALIZE);
+    child.stdin.write(INITIALIZE);
+    const deadline = setTimeout(() => child.kill(), 20_000);
+    child.once("close", () => clearTimeout(deadline));
   });
 }
 

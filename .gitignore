@@ -6,3 +6,7 @@ coverage/
 .DS_Store
 # Pinned mcp-publisher binary downloaded by scripts/publish-mcp.mjs
 .tools/
+
+test-results/
+playwright-report/
+*.tgz

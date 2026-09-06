@@ -3,13 +3,19 @@
 // src/cli.ts
 import { homedir } from "os";
 import { join as join2, resolve } from "path";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { serveStdio } from "@modelcontextprotocol/server/stdio";
 
 // src/http.ts
-import { createServer as createHttpServer } from "http";
-import { createServer as createHttpsServer } from "https";
+import {
+  createServer as createHttpServer
+} from "http";
+import {
+  createServer as createHttpsServer
+} from "https";
 import { readFile as readFile2 } from "fs/promises";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { timingSafeEqual } from "crypto";
+import { createMcpHandler } from "@modelcontextprotocol/server";
+import { toNodeHandler } from "@modelcontextprotocol/node";
 import { generate } from "selfsigned";
 
 // src/server.ts
@@ -17,12 +23,7 @@ import { realpathSync } from "fs";
 import { readFile } from "fs/promises";
 import { dirname, join } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
-import {
-  registerAppResource,
-  registerAppTool,
-  RESOURCE_MIME_TYPE
-} from "@modelcontextprotocol/ext-apps/server";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z as z2 } from "zod";
 
 // src/geometry.ts
@@ -1083,6 +1084,7 @@ function generatePreset(template, parameters = {}) {
 }
 
 // src/server.ts
+var RESOURCE_MIME_TYPE = "text/html;profile=mcp-app";
 var STUDIO_RESOURCE_URI = "ui://cad-studio/studio.html";
 var modelIdSchema = z2.string().uuid().describe("Saved model ID from list_models, load_model, or a prior tool result");
 var expectedRevisionSchema = z2.number().int().positive().describe("Current revision from load_model; rejects stale edits instead of overwriting them");
@@ -1190,12 +1192,12 @@ async function createCadStudioServer(options) {
       instructions: "Use CAD tools to create, inspect, edit, combine, import, export, and delete parametric 3D models. Before changing an existing model, call list_models and load_model, then preserve that modelId: call update_model for direct edits, or generate_model with modelId to regenerate a template in place. Do not create a replacement unless the user asks for a separate model. Prefer update_model.patches for small parameter edits. Call validate_shape before saving complex extrusions or raw meshes. Call studio_ui when the user wants the interactive CAD canvas. Every data tool works without the UI."
     }
   );
-  registerAppResource(
-    server,
+  server.registerResource(
     "CAD Studio",
     STUDIO_RESOURCE_URI,
     {
       description: "Interactive parametric CAD editor and live 3D viewport.",
+      mimeType: RESOURCE_MIME_TYPE,
       _meta: {
         ui: {
           prefersBorder: false,
@@ -1219,22 +1221,22 @@ async function createCadStudioServer(options) {
       ]
     })
   );
-  registerAppTool(
-    server,
+  server.registerTool(
     "studio_ui",
     {
       title: "Open CAD Studio",
       description: "Open the interactive CAD Studio. Use this when the user asks to view or work with a model visually.",
-      inputSchema: {
+      inputSchema: z2.object({
         modelId: z2.string().uuid().optional().describe("Model to select initially")
-      },
+      }),
       annotations: {
-        readOnlyHint: true,
+        readOnlyHint: false,
         destructiveHint: false,
         openWorldHint: false
       },
       _meta: {
         ui: { resourceUri: STUDIO_RESOURCE_URI },
+        "ui/resourceUri": STUDIO_RESOURCE_URI,
         "openai/outputTemplate": STUDIO_RESOURCE_URI,
         "openai/toolInvocation/invoking": "Opening CAD Studio\u2026",
         "openai/toolInvocation/invoked": "CAD Studio ready"
@@ -1262,7 +1264,7 @@ async function createCadStudioServer(options) {
     {
       title: "List CAD models",
       description: "List the CAD models currently saved in this studio.",
-      inputSchema: {},
+      inputSchema: z2.object({}),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -1284,7 +1286,7 @@ async function createCadStudioServer(options) {
     {
       title: "Load CAD model",
       description: "Load a saved CAD model, including the modelId, current revision, complete editable parametric definition, and render mesh. Call this before update_model or delete_model.",
-      inputSchema: { modelId: modelIdSchema },
+      inputSchema: z2.object({ modelId: modelIdSchema }),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -1306,11 +1308,11 @@ async function createCadStudioServer(options) {
     {
       title: "Create CAD model",
       description: "Create a separate new CAD model from a declarative parametric shape tree. Do not use this to modify an existing model; load it and call update_model instead. Supports primitives, extrusions, transforms, mesh input, and boolean operations.",
-      inputSchema: {
+      inputSchema: z2.object({
         name: modelNameSchema,
         color: colorSchema.default("#6ee7b7"),
         shape: shapeSchema
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -1333,7 +1335,7 @@ async function createCadStudioServer(options) {
     {
       title: "Generate CAD model",
       description: "Generate a built-in parametric template: bracket, pipe, gear, enclosure, or bolt. To revise a previously generated model, pass its modelId and expectedRevision to regenerate it in place. Omit modelId only when the user wants a separate new model.",
-      inputSchema: {
+      inputSchema: z2.object({
         modelId: modelIdSchema.describe("Existing model to regenerate in place; omit only to create a new model").optional(),
         expectedRevision: expectedRevisionSchema.optional(),
         name: modelNameSchema.describe("Name for a new model, or optional replacement name when regenerating").optional(),
@@ -1348,7 +1350,7 @@ async function createCadStudioServer(options) {
           holeRadius: z2.number().positive().optional(),
           teeth: z2.number().int().min(6).max(80).optional()
         }).optional()
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -1390,7 +1392,7 @@ async function createCadStudioServer(options) {
     {
       title: "Update CAD model",
       description: "Modify an existing saved model in place while preserving its modelId. Use patches for small edits (example: replace /shape/size/0), or shape to replace the complete definition. Load the model first and pass its expectedRevision. Never call create_model merely to revise an existing model.",
-      inputSchema: {
+      inputSchema: z2.object({
         modelId: modelIdSchema,
         name: modelNameSchema.describe("Optional replacement name").optional(),
         color: colorSchema.describe("Optional replacement six-digit hex color").optional(),
@@ -1399,7 +1401,7 @@ async function createCadStudioServer(options) {
           "Targeted edits applied in order to the current model. Use add for a new field/array item, replace for an existing value, and remove for an optional field."
         ).optional(),
         expectedRevision: expectedRevisionSchema.optional()
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -1442,7 +1444,7 @@ async function createCadStudioServer(options) {
     {
       title: "Validate CAD shape",
       description: "Preflight a complete parametric shape without saving it. Reports static polygon/mesh topology errors and warnings, then asks the CAD kernel to verify the solid. Use this before create_model or update_model for complex shapes.",
-      inputSchema: { shape: shapeSchema },
+      inputSchema: z2.object({ shape: shapeSchema }),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -1492,7 +1494,7 @@ ${validation.errors.map((issue) => `- ${issue.path}: ${issue.message}${issue.sug
     {
       title: "Transform CAD model",
       description: "Apply an incremental translation, Euler rotation in degrees, or scale to a CAD model.",
-      inputSchema: {
+      inputSchema: z2.object({
         modelId: modelIdSchema,
         translation: z2.tuple([z2.number(), z2.number(), z2.number()]).optional(),
         rotation: z2.tuple([z2.number(), z2.number(), z2.number()]).optional(),
@@ -1502,7 +1504,7 @@ ${validation.errors.map((issue) => `- ${issue.path}: ${issue.message}${issue.sug
           z2.number().refine((entry) => entry !== 0)
         ]).optional(),
         expectedRevision: expectedRevisionSchema.optional()
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -1525,12 +1527,12 @@ ${validation.errors.map((issue) => `- ${issue.path}: ${issue.message}${issue.sug
     {
       title: "Combine CAD models",
       description: "Create a new model by union, difference, or intersection of two or more saved models.",
-      inputSchema: {
+      inputSchema: z2.object({
         name: modelNameSchema,
         operation: z2.enum(["union", "difference", "intersection"]),
         modelIds: z2.array(z2.string().uuid()).min(2).max(32),
         color: colorSchema.optional()
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -1562,10 +1564,10 @@ ${validation.errors.map((issue) => `- ${issue.path}: ${issue.message}${issue.sug
     {
       title: "Duplicate CAD model",
       description: "Create an editable copy of a saved CAD model.",
-      inputSchema: {
+      inputSchema: z2.object({
         modelId: z2.string().uuid(),
         name: modelNameSchema.optional()
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -1585,10 +1587,10 @@ ${validation.errors.map((issue) => `- ${issue.path}: ${issue.message}${issue.sug
     {
       title: "Delete CAD model",
       description: "Permanently delete one saved CAD model. Call list_models or load_model first to identify the exact modelId, and pass expectedRevision when available to avoid deleting a newer edit.",
-      inputSchema: {
+      inputSchema: z2.object({
         modelId: modelIdSchema,
         expectedRevision: expectedRevisionSchema.optional()
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -1617,13 +1619,13 @@ ${validation.errors.map((issue) => `- ${issue.path}: ${issue.message}${issue.sug
     {
       title: "Import CAD model",
       description: "Import an STL or OBJ model from text or base64 data and save it in the studio.",
-      inputSchema: {
+      inputSchema: z2.object({
         name: modelNameSchema,
         format: z2.enum(["stl", "obj"]),
         data: z2.string().min(1),
         encoding: z2.enum(["text", "base64"]).default("text"),
         color: colorSchema.default("#f59e0b")
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -1647,10 +1649,10 @@ ${validation.errors.map((issue) => `- ${issue.path}: ${issue.message}${issue.sug
     {
       title: "Export CAD model",
       description: "Export a saved CAD model as ASCII STL or OBJ data.",
-      inputSchema: {
+      inputSchema: z2.object({
         modelId: z2.string().uuid(),
         format: z2.enum(["stl", "obj"])
-      },
+      }),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -1708,90 +1710,177 @@ async function tlsOptions(options) {
   );
   return { key: certificate.private, cert: certificate.cert, selfSigned: true };
 }
+function normalizeOrigin(value2) {
+  const u = new URL(value2);
+  if (!["http:", "https:"].includes(u.protocol) || u.username || u.password || u.pathname !== "/" || u.search || u.hash)
+    throw new Error("Invalid allowed origin");
+  return u.origin;
+}
+function normalizeHost(value2, scheme) {
+  if (!/^(\[[a-fA-F0-9:]+\]|[a-zA-Z0-9.-]+)(:[0-9]{1,5})?$/.test(value2))
+    throw new Error("Invalid allowed host");
+  return new URL(`${scheme}://${value2}`).host;
+}
+function authenticated(value2, token) {
+  const actual = Buffer.from(value2 ?? ""), expected = Buffer.from(`Bearer ${token}`);
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+var BodyError = class extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+  status;
+};
+function readBody(request, maximum) {
+  return new Promise((resolve2, reject) => {
+    let size = 0;
+    const chunks = [];
+    const fail = (error) => {
+      cleanup();
+      request.pause();
+      reject(error);
+    };
+    const data = (chunk) => {
+      size += chunk.length;
+      if (size > maximum)
+        return fail(new BodyError(413, "Request body too large"));
+      chunks.push(chunk);
+    };
+    const aborted = () => fail(new BodyError(400, "Request aborted"));
+    const end = () => {
+      cleanup();
+      try {
+        resolve2(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } catch {
+        reject(new BodyError(400, "Invalid JSON"));
+      }
+    };
+    const timer = setTimeout(
+      () => fail(new BodyError(408, "Request body deadline exceeded")),
+      15e3
+    );
+    timer.unref();
+    const cleanup = () => {
+      clearTimeout(timer);
+      request.off("data", data);
+      request.off("end", end);
+      request.off("aborted", aborted);
+      request.off("error", fail);
+    };
+    request.on("data", data);
+    request.once("end", end);
+    request.once("aborted", aborted);
+    request.once("error", fail);
+  });
+}
 async function startNetworkServer(options) {
+  const token = options.authToken ?? "";
+  if (!/^[\x21-\x7e]{32,256}$/.test(token))
+    throw new Error(
+      "HTTP requires CAD_MCP_TOKEN with 32\u2013256 printable non-space characters"
+    );
+  const maximum = options.maxBodyBytes ?? 30 * 1024 * 1024;
+  if (!Number.isInteger(maximum) || maximum < 256 || maximum > 30 * 1024 * 1024)
+    throw new Error("maxBodyBytes must be between 256 and 31457280");
+  const scheme = options.https ? "https" : "http";
+  const extraHosts = (options.allowedHosts ?? []).map(
+    (v) => normalizeHost(v, scheme)
+  );
+  const extraOrigins = (options.allowedOrigins ?? []).map(normalizeOrigin);
   await options.store.ready();
   const tls = await tlsOptions(options);
-  const requestHandler = async (request, response) => {
-    const url = new URL(request.url ?? "/", "http://localhost");
-    response.setHeader("X-Content-Type-Options", "nosniff");
-    response.setHeader("Cache-Control", "no-store");
-    if (url.pathname === "/health" && request.method === "GET") {
-      response.writeHead(200, { "Content-Type": "application/json" });
-      response.end(
-        JSON.stringify({
-          status: "ok",
-          name: "mcp-cad-studio",
-          transport: options.https ? "https" : "http"
-        })
-      );
-      return;
-    }
-    if (url.pathname !== "/mcp") {
-      response.writeHead(404, { "Content-Type": "application/json" });
-      response.end(JSON.stringify({ error: "Not found" }));
-      return;
-    }
-    if (request.method === "OPTIONS") {
-      response.writeHead(204, {
-        Allow: "POST, OPTIONS",
-        "Access-Control-Allow-Headers": "content-type, mcp-protocol-version",
-        "Access-Control-Allow-Methods": "POST, OPTIONS"
-      });
-      response.end();
-      return;
-    }
-    if (request.method !== "POST") {
-      response.writeHead(405, {
-        Allow: "POST, OPTIONS",
-        "Content-Type": "application/json"
-      });
-      response.end(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          error: { code: -32e3, message: "Method not allowed" },
-          id: null
-        })
-      );
-      return;
-    }
-    const declaredLength = Number(request.headers["content-length"] ?? 0);
-    if (declaredLength > 30 * 1024 * 1024) {
-      response.writeHead(413, { "Content-Type": "application/json" });
-      response.end(JSON.stringify({ error: "Request body too large" }));
-      return;
-    }
-    const mcp = await createCadStudioServer({
+  const mcp = createMcpHandler(
+    () => createCadStudioServer({
       store: options.store,
       widgetHtml: options.widgetHtml
-    });
-    const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: void 0,
-      enableJsonResponse: true
-    });
+    }),
+    { legacy: "stateless" }
+  );
+  const handle = toNodeHandler(mcp);
+  let port = options.port;
+  const requestHandler = async (request, response) => {
+    response.setHeader("X-Content-Type-Options", "nosniff");
+    response.setHeader("Cache-Control", "no-store");
+    response.setHeader("Referrer-Policy", "no-referrer");
+    const reject = (status, message) => {
+      if (response.headersSent) return;
+      response.writeHead(status, {
+        "Content-Type": "application/json",
+        Connection: "close"
+      });
+      response.end(JSON.stringify({ error: message }), () => request.destroy());
+    };
     try {
-      await mcp.connect(transport);
-      await transport.handleRequest(request, response);
-    } catch (error) {
-      process.stderr.write(
-        `[cad-studio] HTTP request failed: ${error instanceof Error ? error.message : String(error)}
-`
-      );
-      if (!response.headersSent) {
-        response.writeHead(500, { "Content-Type": "application/json" });
+      const loopbacks = ["127.0.0.1", "localhost", "[::1]"];
+      const hosts = /* @__PURE__ */ new Set([
+        ...extraHosts,
+        ...loopbacks.map((h) => normalizeHost(`${h}:${port}`, scheme))
+      ]);
+      let host;
+      try {
+        host = normalizeHost(request.headers.host ?? "", scheme);
+      } catch {
+        return reject(421, "Invalid Host");
+      }
+      if (!hosts.has(host)) return reject(421, "Invalid Host");
+      const origin = request.headers.origin;
+      const origins = /* @__PURE__ */ new Set([
+        ...extraOrigins,
+        ...loopbacks.map((h) => normalizeOrigin(`${scheme}://${h}:${port}`))
+      ]);
+      if (origin && !origins.has(origin)) return reject(403, "Invalid Origin");
+      if (origin) {
+        response.setHeader("Access-Control-Allow-Origin", origin);
+        response.setHeader("Vary", "Origin");
+      }
+      const url = new URL(request.url ?? "/", `${scheme}://localhost`);
+      if (request.method === "GET" && url.pathname === "/health") {
+        response.writeHead(200, { "Content-Type": "application/json" });
         response.end(
           JSON.stringify({
-            jsonrpc: "2.0",
-            error: { code: -32603, message: "Internal server error" },
-            id: null
+            status: "ok",
+            name: "mcp-cad-studio",
+            transport: scheme
           })
         );
+        return;
       }
-    } finally {
-      await transport.close();
-      await mcp.close();
+      if (url.pathname !== "/mcp") return reject(404, "Not found");
+      if (request.method === "OPTIONS") {
+        response.writeHead(204, {
+          "Access-Control-Allow-Methods": "POST, OPTIONS",
+          "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Method, Mcp-Name, Mcp-Session-Id",
+          "Access-Control-Max-Age": "600"
+        });
+        response.end();
+        return;
+      }
+      if (!authenticated(request.headers.authorization, token)) {
+        response.setHeader("WWW-Authenticate", 'Bearer realm="cad-studio"');
+        return reject(401, "Bearer authentication required");
+      }
+      response.setHeader(
+        "Access-Control-Expose-Headers",
+        "MCP-Protocol-Version, WWW-Authenticate"
+      );
+      if (request.method !== "POST") return await handle(request, response);
+      if (((request.headers["content-type"] ?? "").split(";")[0] ?? "").trim().toLowerCase() !== "application/json")
+        return reject(415, "Expected application/json");
+      if (Number(request.headers["content-length"] ?? 0) > maximum)
+        return reject(413, "Request body too large");
+      const parsed = await readBody(request, maximum);
+      await handle(request, response, parsed);
+    } catch (error) {
+      if (error instanceof BodyError)
+        return reject(error.status, error.message);
+      process.stderr.write("[cad-studio] HTTP request failed\n");
+      reject(500, "Internal server error");
     }
   };
   const server = tls ? createHttpsServer({ key: tls.key, cert: tls.cert }, requestHandler) : createHttpServer(requestHandler);
+  server.requestTimeout = 3e4;
+  server.headersTimeout = 15e3;
   await new Promise((resolve2, reject) => {
     server.once("error", reject);
     server.listen(options.port, options.host, () => {
@@ -1800,12 +1889,25 @@ async function startNetworkServer(options) {
     });
   });
   const address = server.address();
-  const port = typeof address === "object" && address ? address.port : options.port;
+  port = typeof address === "object" && address ? address.port : options.port;
   const displayHost = options.host === "0.0.0.0" || options.host === "::" ? "localhost" : options.host;
+  const authority = displayHost.includes(":") ? `[${displayHost}]` : displayHost;
+  let closing;
   return {
     server,
-    url: `${options.https ? "https" : "http"}://${displayHost}:${port}/mcp`,
-    selfSigned: tls?.selfSigned ?? false
+    url: `${scheme}://${authority}:${port}/mcp`,
+    selfSigned: tls?.selfSigned ?? false,
+    close: () => closing ??= (async () => {
+      await mcp.close();
+      await new Promise((resolve2) => {
+        const timer = setTimeout(() => server.closeAllConnections(), 5e3);
+        timer.unref();
+        server.close(() => {
+          clearTimeout(timer);
+          resolve2();
+        });
+      });
+    })()
   };
 }
 
@@ -1939,9 +2041,15 @@ Options:
   --https                  Enable TLS for the HTTP transport
   --tls-cert <path>        PEM certificate for HTTPS
   --tls-key <path>         PEM private key for HTTPS
+  --allowed-host <host:port> Exact trusted HTTP Host (repeatable)
+  --allowed-origin <url>     Exact trusted browser Origin (repeatable)
   --data-file <path>       Persistent model database JSON file
   --no-persist             Keep models in memory only
   --help                   Show this help
+
+HTTP requires CAD_MCP_TOKEN (at least 32 printable non-space characters) in the
+environment. Send it as Authorization: Bearer; it is never printed in a URL.
+CAD_ALLOWED_HOSTS and CAD_ALLOWED_ORIGINS accept comma-separated exact values.
 
 When --https is used without certificate paths, a bundled self-signed localhost
 certificate is generated. Use a trusted certificate or an HTTPS reverse proxy
@@ -1949,7 +2057,8 @@ for remote production deployments.
 `;
 function valueAfter(args, index, option) {
   const value2 = args[index + 1];
-  if (!value2 || value2.startsWith("--")) throw new Error(`${option} needs a value`);
+  if (!value2 || value2.startsWith("--"))
+    throw new Error(`${option} needs a value`);
   return value2;
 }
 function parseCli(args) {
@@ -1958,6 +2067,8 @@ function parseCli(args) {
     host: "127.0.0.1",
     port: 8787,
     https: false,
+    allowedHosts: (process.env.CAD_ALLOWED_HOSTS ?? "").split(",").map((v) => v.trim()).filter(Boolean),
+    allowedOrigins: (process.env.CAD_ALLOWED_ORIGINS ?? "").split(",").map((v) => v.trim()).filter(Boolean),
     dataFile: join2(homedir(), ".mcp-cad-studio", "models.json")
   };
   for (let index = 0; index < args.length; index += 1) {
@@ -2007,6 +2118,14 @@ function parseCli(args) {
         options.tlsKey = resolve(valueAfter(args, index, arg));
         index += 1;
         break;
+      case "--allowed-host":
+        options.allowedHosts.push(valueAfter(args, index, arg));
+        index += 1;
+        break;
+      case "--allowed-origin":
+        options.allowedOrigins.push(valueAfter(args, index, arg));
+        index += 1;
+        break;
       case "--data-file":
         options.dataFile = resolve(valueAfter(args, index, arg));
         index += 1;
@@ -2024,9 +2143,7 @@ async function main(args = process.argv.slice(2)) {
   const options = parseCli(args);
   const store = new CadStore(options.dataFile);
   if (options.transport === "stdio") {
-    const server = await createCadStudioServer({ store });
-    const transport = new StdioServerTransport();
-    await server.connect(transport);
+    serveStdio(() => createCadStudioServer({ store }));
     return;
   }
   const running = await startNetworkServer({
@@ -2035,26 +2152,35 @@ async function main(args = process.argv.slice(2)) {
     port: options.port,
     https: options.https,
     tlsCert: options.tlsCert,
-    tlsKey: options.tlsKey
+    tlsKey: options.tlsKey,
+    authToken: process.env.CAD_MCP_TOKEN,
+    allowedHosts: options.allowedHosts,
+    allowedOrigins: options.allowedOrigins
   });
   process.stderr.write(`[cad-studio] MCP endpoint: ${running.url}
 `);
-  process.stderr.write(`[cad-studio] Health check: ${running.url.replace(/\/mcp$/, "/health")}
-`);
+  process.stderr.write(
+    `[cad-studio] Health check: ${running.url.replace(/\/mcp$/, "/health")}
+`
+  );
   if (running.selfSigned) {
     process.stderr.write(
       "[cad-studio] Using an ephemeral self-signed certificate; clients must trust it explicitly.\n"
     );
   }
   const shutdown = () => {
-    running.server.close(() => process.exit(0));
+    void running.close().then(() => {
+      process.exitCode = 0;
+    });
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
 }
 main().catch((error) => {
-  process.stderr.write(`[cad-studio] ${error instanceof Error ? error.message : String(error)}
-`);
+  process.stderr.write(
+    `[cad-studio] ${error instanceof Error ? error.message : String(error)}
+`
+  );
   process.exitCode = 1;
 });
 export {
