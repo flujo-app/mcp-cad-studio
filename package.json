@@ -1,6 +1,6 @@
 {
   "name": "mcp-cad-studio",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "mcpName": "io.github.mario-andreschak/mcp-cad-studio",
   "description": "A self-contained parametric CAD studio MCP server with an interactive MCP App.",
   "type": "module",
@@ -38,17 +38,23 @@
     "release:verify-tag": "node scripts/verify-release-tag.mjs",
     "mcp:publish": "node scripts/publish-mcp.mjs",
     "mcp:validate": "node scripts/publish-mcp.mjs --dry-run",
-    "prepack": "npm run check"
+    "prepack": "npm run check",
+    "test:protocol": "node scripts/verify-protocol.mjs",
+    "test:browser": "playwright test"
   },
   "dependencies": {
-    "@modelcontextprotocol/ext-apps": "^1.7.5",
-    "@modelcontextprotocol/sdk": "^1.30.0",
+    "@modelcontextprotocol/node": "2.0.0",
+    "@modelcontextprotocol/server": "2.0.0",
     "manifold-3d": "^3.5.1",
     "selfsigned": "^5.5.0",
     "three": "^0.185.1",
     "zod": "^4.4.3"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "2.0.0",
+    "@modelcontextprotocol/ext-apps": "^1.7.5",
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "@playwright/test": "^1.63.0",
     "@types/node": "^24.10.0",
     "@types/three": "^0.185.0",
     "esbuild": "^0.28.1",
@@ -61,7 +67,7 @@
     "esbuild": "^0.28.1"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "keywords": [
     "mcp",

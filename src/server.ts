@@ -2,12 +2,8 @@ import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import {
-  registerAppResource,
-  registerAppTool,
-  RESOURCE_MIME_TYPE,
-} from "@modelcontextprotocol/ext-apps/server";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+const RESOURCE_MIME_TYPE = "text/html;profile=mcp-app";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { exportObj, exportStl, renderShape } from "./geometry.js";
 import { importModel } from "./importers.js";
@@ -181,19 +177,19 @@ export async function createCadStudioServer(
   const widgetHtml = options.widgetHtml ?? (await loadWidgetHtml());
   const { store } = options;
   const server = new McpServer(
-    { name: "mcp-cad-studio", version: "0.2.2" },
+    { name: "mcp-cad-studio", version: "0.2.3" },
     {
       instructions:
         "Use CAD tools to create, inspect, edit, combine, import, export, and delete parametric 3D models. Before changing an existing model, call list_models and load_model, then preserve that modelId: call update_model for direct edits, or generate_model with modelId to regenerate a template in place. Do not create a replacement unless the user asks for a separate model. Prefer update_model.patches for small parameter edits. Call validate_shape before saving complex extrusions or raw meshes. Call studio_ui when the user wants the interactive CAD canvas. Every data tool works without the UI.",
     },
   );
 
-  registerAppResource(
-    server,
+  server.registerResource(
     "CAD Studio",
     STUDIO_RESOURCE_URI,
     {
       description: "Interactive parametric CAD editor and live 3D viewport.",
+      mimeType: RESOURCE_MIME_TYPE,
       _meta: {
         ui: {
           prefersBorder: false,
@@ -218,23 +214,23 @@ export async function createCadStudioServer(
     }),
   );
 
-  registerAppTool(
-    server,
+  server.registerTool(
     "studio_ui",
     {
       title: "Open CAD Studio",
       description:
         "Open the interactive CAD Studio. Use this when the user asks to view or work with a model visually.",
-      inputSchema: {
+      inputSchema: z.object({
         modelId: z.string().uuid().optional().describe("Model to select initially"),
-      },
+      }),
       annotations: {
-        readOnlyHint: true,
+        readOnlyHint: false,
         destructiveHint: false,
         openWorldHint: false,
       },
       _meta: {
         ui: { resourceUri: STUDIO_RESOURCE_URI },
+        "ui/resourceUri": STUDIO_RESOURCE_URI,
         "openai/outputTemplate": STUDIO_RESOURCE_URI,
         "openai/toolInvocation/invoking": "Opening CAD Studio…",
         "openai/toolInvocation/invoked": "CAD Studio ready",
@@ -265,7 +261,7 @@ export async function createCadStudioServer(
     {
       title: "List CAD models",
       description: "List the CAD models currently saved in this studio.",
-      inputSchema: {},
+      inputSchema: z.object({}),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -291,7 +287,7 @@ export async function createCadStudioServer(
       title: "Load CAD model",
       description:
         "Load a saved CAD model, including the modelId, current revision, complete editable parametric definition, and render mesh. Call this before update_model or delete_model.",
-      inputSchema: { modelId: modelIdSchema },
+      inputSchema: z.object({ modelId: modelIdSchema }),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -315,11 +311,11 @@ export async function createCadStudioServer(
       title: "Create CAD model",
       description:
         "Create a separate new CAD model from a declarative parametric shape tree. Do not use this to modify an existing model; load it and call update_model instead. Supports primitives, extrusions, transforms, mesh input, and boolean operations.",
-      inputSchema: {
+      inputSchema: z.object({
         name: modelNameSchema,
         color: colorSchema.default("#6ee7b7"),
         shape: shapeSchema,
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -344,7 +340,7 @@ export async function createCadStudioServer(
       title: "Generate CAD model",
       description:
         "Generate a built-in parametric template: bracket, pipe, gear, enclosure, or bolt. To revise a previously generated model, pass its modelId and expectedRevision to regenerate it in place. Omit modelId only when the user wants a separate new model.",
-      inputSchema: {
+      inputSchema: z.object({
         modelId: modelIdSchema
           .describe("Existing model to regenerate in place; omit only to create a new model")
           .optional(),
@@ -367,7 +363,7 @@ export async function createCadStudioServer(
             teeth: z.number().int().min(6).max(80).optional(),
           })
           .optional(),
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -411,7 +407,7 @@ export async function createCadStudioServer(
       title: "Update CAD model",
       description:
         "Modify an existing saved model in place while preserving its modelId. Use patches for small edits (example: replace /shape/size/0), or shape to replace the complete definition. Load the model first and pass its expectedRevision. Never call create_model merely to revise an existing model.",
-      inputSchema: {
+      inputSchema: z.object({
         modelId: modelIdSchema,
         name: modelNameSchema.describe("Optional replacement name").optional(),
         color: colorSchema.describe("Optional replacement six-digit hex color").optional(),
@@ -427,7 +423,7 @@ export async function createCadStudioServer(
           )
           .optional(),
         expectedRevision: expectedRevisionSchema.optional(),
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -479,7 +475,7 @@ export async function createCadStudioServer(
       title: "Validate CAD shape",
       description:
         "Preflight a complete parametric shape without saving it. Reports static polygon/mesh topology errors and warnings, then asks the CAD kernel to verify the solid. Use this before create_model or update_model for complex shapes.",
-      inputSchema: { shape: shapeSchema },
+      inputSchema: z.object({ shape: shapeSchema }),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -531,7 +527,7 @@ export async function createCadStudioServer(
       title: "Transform CAD model",
       description:
         "Apply an incremental translation, Euler rotation in degrees, or scale to a CAD model.",
-      inputSchema: {
+      inputSchema: z.object({
         modelId: modelIdSchema,
         translation: z.tuple([z.number(), z.number(), z.number()]).optional(),
         rotation: z.tuple([z.number(), z.number(), z.number()]).optional(),
@@ -543,7 +539,7 @@ export async function createCadStudioServer(
           ])
           .optional(),
         expectedRevision: expectedRevisionSchema.optional(),
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -568,12 +564,12 @@ export async function createCadStudioServer(
       title: "Combine CAD models",
       description:
         "Create a new model by union, difference, or intersection of two or more saved models.",
-      inputSchema: {
+      inputSchema: z.object({
         name: modelNameSchema,
         operation: z.enum(["union", "difference", "intersection"]),
         modelIds: z.array(z.string().uuid()).min(2).max(32),
         color: colorSchema.optional(),
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -606,10 +602,10 @@ export async function createCadStudioServer(
     {
       title: "Duplicate CAD model",
       description: "Create an editable copy of a saved CAD model.",
-      inputSchema: {
+      inputSchema: z.object({
         modelId: z.string().uuid(),
         name: modelNameSchema.optional(),
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -631,10 +627,10 @@ export async function createCadStudioServer(
       title: "Delete CAD model",
       description:
         "Permanently delete one saved CAD model. Call list_models or load_model first to identify the exact modelId, and pass expectedRevision when available to avoid deleting a newer edit.",
-      inputSchema: {
+      inputSchema: z.object({
         modelId: modelIdSchema,
         expectedRevision: expectedRevisionSchema.optional(),
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -667,13 +663,13 @@ export async function createCadStudioServer(
       title: "Import CAD model",
       description:
         "Import an STL or OBJ model from text or base64 data and save it in the studio.",
-      inputSchema: {
+      inputSchema: z.object({
         name: modelNameSchema,
         format: z.enum(["stl", "obj"]),
         data: z.string().min(1),
         encoding: z.enum(["text", "base64"]).default("text"),
         color: colorSchema.default("#f59e0b"),
-      },
+      }),
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -698,10 +694,10 @@ export async function createCadStudioServer(
     {
       title: "Export CAD model",
       description: "Export a saved CAD model as ASCII STL or OBJ data.",
-      inputSchema: {
+      inputSchema: z.object({
         modelId: z.string().uuid(),
         format: z.enum(["stl", "obj"]),
-      },
+      }),
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,

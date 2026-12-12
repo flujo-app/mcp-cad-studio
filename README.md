@@ -26,7 +26,7 @@ can still perform every CAD operation and receive structured model/mesh data.
 
 ## Install
 
-Node.js 20 or later is the only runtime requirement. The CAD engine and all
+Node.js 22 or 24 LTS is the only runtime requirement. The CAD engine and all
 JavaScript dependencies install with the package.
 
 Run the published npm package:
@@ -64,9 +64,15 @@ session.
 
 ## HTTPS / Streamable HTTP
 
+HTTP and HTTPS require `CAD_MCP_TOKEN` (32–256 printable non-space characters).
+Supply it securely to the server and configure the MCP client to send
+`Authorization: Bearer <token>` on every request. Tokens in URLs are rejected.
+Stdio uses the local parent process trust boundary and does not require this token.
+
 Run a local HTTPS endpoint with a generated self-signed certificate:
 
 ```bash
+export CAD_MCP_TOKEN="$(openssl rand -hex 32)"
 mcp-cad-studio --transport https --host 127.0.0.1 --port 8787
 ```
 
@@ -75,6 +81,8 @@ For a remotely reachable production server, use a trusted certificate:
 ```bash
 mcp-cad-studio --transport https \
   --host 0.0.0.0 \
+  --allowed-host cad.example.com:8787 \
+  --allowed-origin https://cad.example.com:8787 \
   --port 8787 \
   --tls-cert /run/secrets/fullchain.pem \
   --tls-key /run/secrets/privkey.pem
@@ -83,6 +91,38 @@ mcp-cad-studio --transport https \
 The MCP endpoint is `/mcp`; a read-only health endpoint is available at
 `/health`. TLS termination at a reverse proxy is also supported—run with
 `--transport http` behind the proxy.
+
+Network access is for one trusted operator: authorized clients share the same model
+store. A bearer token is not a multi-user identity or tenant boundary; use separate
+processes, tokens and data files for separate operators. Bind to loopback by default.
+Only loopback Host authorities are allowed unless `--allowed-host` (or comma-separated
+`CAD_ALLOWED_HOSTS`) lists the exact externally supplied authority, including its
+non-default port. Browser origins must be exact loopback origins or explicitly
+listed by `--allowed-origin` / `CAD_ALLOWED_ORIGINS`; `null` is rejected. Do not put
+wildcards in either list. Configure the reverse proxy to preserve the allowed Host
+and forward Authorization; use trusted TLS remotely. `/health` exposes status only.
+The server counts streamed request bytes as well as Content-Length (30 MiB maximum),
+rejects malformed JSON without echoing it, and bounds body-read time to 15 seconds.
+
+### Protocol and Apps compatibility
+
+The server uses the split stable MCP TypeScript SDK 2.0.0 packages. Its stdio and
+HTTP factories support the published `2026-07-28` protocol, with explicit legacy
+`2025-11-25` initialization compatibility; HTTP legacy requests are stateless.
+The self-contained widget still uses the current MCP Apps 1.7.5 bridge, whose
+version is independent from the core MCP protocol. Apps and its SDK 1 peer are
+build dependencies only; production runs prebundled HTML and SDK 2 server code.
+All 13 tools, optimistic revision checks and the existing model format remain
+available. `studio_ui` accurately declares that it can create a starter model.
+
+`npm run check` covers geometry, model edits, transport security and the Apps
+resource contract. `npm run test:protocol` starts the actual executable and checks
+both protocol eras, real WASM geometry, resources, input errors and EOF shutdown.
+CI repeats this against a production-only installed tarball on Node 22 and 24.
+`npx playwright install chromium && npm run test:browser` also verifies the real
+bundled App in a sandboxed Chromium iframe: initialization, host-mediated tool
+calls, creating a box with the WASM backend, model synchronization and a visible
+WebGL canvas. The bearer remains in the host, outside the App iframe.
 
 ## MCP tools
 

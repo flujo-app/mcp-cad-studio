@@ -1,4 +1,4 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { McpServer } from '@modelcontextprotocol/server';
 import { Server } from 'node:http';
 import { Server as Server$1 } from 'node:https';
 
@@ -126,11 +126,16 @@ interface NetworkServerOptions {
     tlsCert?: string;
     tlsKey?: string;
     widgetHtml?: string;
+    authToken?: string;
+    allowedHosts?: string[];
+    allowedOrigins?: string[];
+    maxBodyBytes?: number;
 }
 interface RunningNetworkServer {
     server: Server | Server$1;
     url: string;
     selfSigned: boolean;
+    close(): Promise<void>;
 }
 declare function startNetworkServer(options: NetworkServerOptions): Promise<RunningNetworkServer>;
 
